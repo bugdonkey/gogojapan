@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>日本旅遊記帳本</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{font-family:'Noto Sans TC',sans-serif;background:#f5f3f0}
+.card{background:#fff;border:1px solid #e8e4df}
+.light{background:#f9f7f5;border:1px solid #d4cec6}
+.bd{border:1px solid #d4cec6}
+.pri{color:#5a7c8f}
+.stat{border-left:3px solid #5a7c8f}
+.tag{background:#e8e4df;color:#6b6560}
+.btn{background:#5a7c8f;color:#fff}.btn:hover{background:#4a6c7f}
+.out{border:1px solid #d4cec6;color:#6b6560;background:#fff}.out:hover{border-color:#5a7c8f;color:#5a7c8f}
+input:focus,select:focus{outline:none;border-color:#5a7c8f;box-shadow:0 0 0 2px rgba(90,124,143,.1)}
+</style>
+</head>
+<body>
+<div id="app" class="p-4 sm:p-6 lg:p-8 max-w-5xl mx-auto"></div>
+<script>
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const fmt = n => Math.round(n).toLocaleString();
+
+class Tracker {
+  constructor() {
+    this.expenses = [];
+    this.people = ['人員A', '人員B', '人員C'];
+    this.categories = ['餐飲', '交通', '住宿', '門票', '購物', '其他'];
+    this.editing = false;
+    this.temp = [];
+    this.resetForm();
+    this.load();
+    this.render();
+  }
+
+  resetForm() {
+    this.form = { date: '', category: '餐飲', description: '', amount: '', payer: this.people[0], participants: [...this.people] };
+  }
+
+  load() {
+    try {
+      const e = localStorage.getItem('tripExpenses'), p = localStorage.getItem('tripPeople');
+      if (e) this.expenses = JSON.parse(e);
+      if (p) this.people = JSON.parse(p);
+    } catch (err) { console.error(err); }
+    this.resetForm();
+  }
+
+  save() {
+    try {
+      localStorage.setItem('tripExpenses', JSON.stringify(this.expenses));
+      localStorage.setItem('tripPeople', JSON.stringify(this.people));
+    } catch (err) { alert('儲存失敗，請檢查瀏覽器設定'); }
+  }
+
+  // ---- 成員管理 ----
+  startEdit() {
+    this.temp = this.people.map(n => ({ orig: n, name: n }));
+    this.editing = true; this.render();
+  }
+  addMember() {
+    this.temp.push({ orig: null, name: '' });
+    this.render();
+    const inputs = document.querySelectorAll('.member-input');
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  }
+  removeMember(i) {
+    if (this.temp.length <= 2) return alert('至少需要 2 位成員');
+    const orig = this.temp[i].orig;
+    if (orig && this.expenses.some(e => e.payer === orig || e.participants.includes(orig))) {
+      return alert(`「${orig}」已有支出紀錄，無法刪除。請先刪除相關支出。`);
+    }
+    this.temp.splice(i, 1);
+    this.render();
+  }
+  saveMembers() {
+    const names = this.temp.map(t => t.name.trim());
+    if (names.some(n => !n)) return alert('姓名不能為空');
+    if (new Set(names).size !== names.length) return alert('姓名不能重複');
+    const map = {};
+    this.temp.forEach((t, i) => { if (t.orig) map[t.orig] = names[i]; });
+    this.expenses = this.expenses.map(e => ({
+      ...e,
+      payer: map[e.payer] || e.payer,
+      participants: e.participants.map(p => map[p] || p)
+    }));
+    this.people = names;
+    this.editing = false;
+    this.resetForm();
+    this.save(); this.render();
+  }
+
+  // ---- 支出 ----
+  addExpense() {
+    const f = this.form;
+    if (!f.date || !f.amount || f.participants.length === 0) return alert('請填寫日期、金額並至少選擇一位分攤者');
+    this.expenses.push({ ...f, amount: parseFloat(f.amount), id: Date.now() });
+    this.save();
+    this.resetForm();
+    this.render();
+  }
+  deleteExpense(id) {
+    if (!confirm('確定要刪除這筆支出嗎？')) return;
+    this.expenses = this.expenses.filter(e => e.id !== id);
+    this.save(); this.render();
+  }
+  toggleParticipant(i) {
+    const p = this.people[i], list = this.form.participants, idx = list.indexOf(p);
+    if (idx > -1) {
+      if (list.length > 1) list.splice(idx, 1); else return alert('至少需要一位分攤者');
+    } else list.push(p);
+    this.render();
+  }
+  selectAll() { this.form.participants = [...this.people]; this.render(); }
+
+  // ---- 計算 ----
+  balances() {
+    const b = {};
+    this.people.forEach(p => b[p] = 0);
+    this.expenses.forEach(e => {
+      const share = e.amount / e.participants.length;
+      if (e.payer in b) b[e.payer] += e.amount;
+      e.participants.forEach(p => { if (p in b) b[p] -= share; });
+    });
+    return b;
+  }
+  settlements() {
+    const cr = [], db = [];
+    Object.entries(this.balances()).forEach(([person, v]) => {
+      if (v > 0.5) cr.push({ person, amount: v });
+      else if (v < -0.5) db.push({ person, amount: -v });
+    });
+    const res = []; let i = 0, j = 0;
+    while (i < cr.length && j < db.length) {
+      const amt = Math.min(cr[i].amount, db[j].amount);
+      if (amt > 0.5) res.push({ from: db[j].person, to: cr[i].person, amount: amt });
+      cr[i].amount -= amt; db[j].amount -= amt;
+      if (cr[i].amount < 0.5) i++;
+      if (db[j].amount < 0.5) j++;
+    }
+    return res;
+  }
+
+  // ---- 匯出入 ----
+  download(content, name, type) {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+  }
+  exportCSV() {
+    const q = s => `"${String(s).replace(/"/g, '""')}"`;
+    const total = this.expenses.reduce((s, e) => s + e.amount, 0);
+    const bal = this.balances(), st = this.settlements();
+    let csv = '\uFEFF日本旅遊記帳明細\n\n支出明細\n日期,類別,說明,金額(¥),付款人,分攤者,每人金額(¥)\n';
+    this.expenses.forEach(e => {
+      csv += `${e.date},${e.category},${q(e.description)},${e.amount},${q(e.payer)},${q(e.participants.join(', '))},${Math.round(e.amount / e.participants.length)}\n`;
+    });
+    csv += `\n總計\n總支出,¥${Math.round(total)}\n總筆數,${this.expenses.length}\n人數,${this.people.length}\n平均每人,¥${Math.round(total / this.people.length)}\n`;
+    csv += '\n各人結算\n姓名,狀態,金額(¥)\n';
+    this.people.forEach(p => { csv += `${q(p)},${bal[p] >= 0 ? '應收' : '應付'},${Math.round(Math.abs(bal[p]))}\n`; });
+    csv += '\n轉帳方案\n付款人,收款人,金額(¥)\n';
+    if (!st.length) csv += '已結清,無需轉帳,0\n';
+    else st.forEach(s => { csv += `${q(s.from)},${q(s.to)},${Math.round(s.amount)}\n`; });
+    this.download(csv, `日本旅遊記帳_${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv;charset=utf-8;');
+  }
+  exportJSON() {
+    const data = { exportDate: new Date().toISOString(), people: this.people, expenses: this.expenses };
+    this.download(JSON.stringify(data, null, 2), `日本旅遊記帳_${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
+  }
+  importJSON(file) {
+    const r = new FileReader();
+    r.onload = e => {
+      try {
+        const d = JSON.parse(e.target.result);
+        if (!Array.isArray(d.people) || !Array.isArray(d.expenses)) return alert('檔案格式不正確');
+        if (!confirm('確定要匯入資料嗎？這會覆蓋現有資料。')) return;
+        this.people = d.people; this.expenses = d.expenses;
+        this.resetForm(); this.save(); this.render();
+        alert('資料匯入成功');
+      } catch (err) { alert('檔案讀取失敗'); }
+    };
+    r.readAsText(file);
+  }
+  clearAll() {
+    if (!confirm('確定要清除所有資料嗎？此操作無法復原') || !confirm('真的確定嗎？建議先備份')) return;
+    this.expenses = []; this.people = ['人員A', '人員B', '人員C'];
+    try { localStorage.removeItem('tripExpenses'); localStorage.removeItem('tripPeople'); } catch (e) {}
+    this.resetForm(); this.render();
+  }
+
+  // ---- 畫面 ----
+  render() {
+    const total = this.expenses.reduce((s, e) => s + e.amount, 0);
+    const bal = this.balances(), st = this.settlements(), f = this.form, n = this.people.length;
+
+    const membersHTML = this.editing ? `
+      <div class="space-y-2">
+        ${this.temp.map((t, i) => `
+          <div class="flex gap-2">
+            <input type="text" class="member-input flex-1 px-3 py-2 bd rounded text-sm" value="${esc(t.name)}" placeholder="成員 ${i + 1}"
+              oninput="tracker.temp[${i}].name=this.value">
+            <button onclick="tracker.removeMember(${i})" class="out px-3 rounded text-sm">刪除</button>
+          </div>`).join('')}
+        <button onclick="tracker.addMember()" class="out w-full px-3 py-2 rounded text-sm">＋ 新增成員</button>
+        <div class="flex gap-2 pt-1">
+          <button onclick="tracker.saveMembers()" class="btn px-4 py-2 rounded text-sm">確定</button>
+          <button onclick="tracker.editing=false;tracker.render()" class="out px-4 py-2 rounded text-sm">取消</button>
+        </div>
+      </div>` : `
+      <div class="flex items-center justify-between flex-wrap gap-3">
+        <div class="flex gap-2 flex-wrap">
+          ${this.people.map(p => `<span class="px-3 py-1.5 card rounded text-gray-700 text-sm">${esc(p)}</span>`).join('')}
+        </div>
+        <button onclick="tracker.startEdit()" class="text-xs pri hover:underline">編輯成員</button>
+      </div>`;
+
+    document.getElementById('app').innerHTML = `
+    <div class="card rounded-lg p-5 sm:p-10 mb-6">
+      <div class="flex items-center justify-between mb-8 flex-wrap gap-4">
+        <div>
+          <h1 class="text-3xl sm:text-4xl font-light pri mb-1">日本旅遊記帳</h1>
+          <p class="text-sm text-gray-400 font-light">Travel Expense Tracker</p>
+        </div>
+        <div class="flex gap-2 flex-wrap">
+          <button onclick="tracker.exportCSV()" class="out px-4 py-2 rounded text-sm font-light">匯出 CSV</button>
+          <button onclick="tracker.exportJSON()" class="out px-4 py-2 rounded text-sm font-light">備份</button>
+          <label class="out px-4 py-2 rounded text-sm font-light cursor-pointer">還原
+            <input type="file" accept=".json" class="hidden" onchange="if(this.files[0])tracker.importJSON(this.files[0]);this.value=''">
+          </label>
+          <button onclick="tracker.clearAll()" class="out px-4 py-2 rounded text-sm font-light">清除</button>
+        </div>
+      </div>
+
+      <div class="light rounded p-5 mb-8">
+        <p class="text-sm text-gray-500 mb-3 font-light">成員（共 ${n} 人）</p>
+        ${membersHTML}
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+        <div class="card rounded p-5 stat"><p class="text-xs text-gray-500 mb-2">總支出</p><p class="text-3xl font-light pri">¥${fmt(total)}</p></div>
+        <div class="card rounded p-5 stat"><p class="text-xs text-gray-500 mb-2">平均每人（${n} 人）</p><p class="text-3xl font-light pri">¥${fmt(total / n)}</p></div>
+        <div class="card rounded p-5 stat"><p class="text-xs text-gray-500 mb-2">筆數</p><p class="text-3xl font-light pri">${this.expenses.length}</p></div>
+      </div>
+
+      <div class="light rounded p-5 sm:p-8 mb-8">
+        <h2 class="text-lg font-light text-gray-700 mb-5">新增支出</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div><label class="block text-xs text-gray-500 mb-2">日期</label>
+            <input type="date" value="${f.date}" onchange="tracker.form.date=this.value" class="w-full px-3 py-2 bd rounded text-sm bg-white"></div>
+          <div><label class="block text-xs text-gray-500 mb-2">類別</label>
+            <select onchange="tracker.form.category=this.value" class="w-full px-3 py-2 bd rounded text-sm bg-white">
+              ${this.categories.map(c => `<option ${f.category === c ? 'selected' : ''}>${c}</option>`).join('')}
+            </select></div>
+          <div><label class="block text-xs text-gray-500 mb-2">金額（日圓）</label>
+            <input type="number" inputmode="decimal" value="${esc(f.amount)}" placeholder="1000" onchange="tracker.form.amount=this.value" class="w-full px-3 py-2 bd rounded text-sm bg-white"></div>
+          <div><label class="block text-xs text-gray-500 mb-2">付款人</label>
+            <select onchange="tracker.form.payer=this.value" class="w-full px-3 py-2 bd rounded text-sm bg-white">
+              ${this.people.map(p => `<option value="${esc(p)}" ${f.payer === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+            </select></div>
+          <div class="sm:col-span-2"><label class="block text-xs text-gray-500 mb-2">說明</label>
+            <input type="text" value="${esc(f.description)}" placeholder="一蘭拉麵晚餐" onchange="tracker.form.description=this.value" class="w-full px-3 py-2 bd rounded text-sm bg-white"></div>
+        </div>
+        <div class="mt-5">
+          <div class="flex items-center justify-between mb-3">
+            <label class="text-xs text-gray-500">分攤者</label>
+            <button onclick="tracker.selectAll()" class="text-xs pri hover:underline">全選</button>
+          </div>
+          <div class="flex gap-2 flex-wrap">
+            ${this.people.map((p, i) => `
+              <label class="flex items-center gap-2 cursor-pointer px-3 py-2 rounded bg-white border ${f.participants.includes(p) ? 'border-[#5a7c8f]' : 'border-gray-200'}">
+                <input type="checkbox" class="w-4 h-4" ${f.participants.includes(p) ? 'checked' : ''} onchange="tracker.toggleParticipant(${i})">
+                <span class="text-sm text-gray-700">${esc(p)}</span>
+              </label>`).join('')}
+          </div>
+        </div>
+        <button onclick="tracker.addExpense()" class="mt-6 w-full btn px-6 py-3 rounded">新增支出</button>
+      </div>
+
+      ${this.expenses.length ? `
+      <div class="mb-8">
+        <h2 class="text-lg font-light text-gray-700 mb-5">支出明細</h2>
+        <div class="space-y-3">
+          ${this.expenses.map(e => `
+            <div class="card rounded p-4 sm:p-5">
+              <div class="flex items-center justify-between flex-wrap gap-3">
+                <div class="flex items-center gap-3 flex-1 min-w-0">
+                  <span class="tag px-3 py-1 rounded text-xs shrink-0">${esc(e.category)}</span>
+                  <div class="min-w-0">
+                    <p class="text-gray-800 font-light">${esc(e.description || '未命名')}</p>
+                    <p class="text-gray-400 text-xs mt-1">${esc(e.date)} · ${esc(e.payer)} 付款 · ${e.participants.map(esc).join('、')}</p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-4">
+                  <div class="text-right">
+                    <p class="text-2xl font-light pri">¥${fmt(e.amount)}</p>
+                    <p class="text-xs text-gray-400 mt-1">每人 ¥${fmt(e.amount / e.participants.length)}</p>
+                  </div>
+                  <button onclick="tracker.deleteExpense(${e.id})" class="text-gray-400 hover:text-red-500" aria-label="刪除">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-8">
+        ${this.people.map(p => `
+          <div class="card rounded p-5 stat">
+            <h3 class="text-gray-700 font-light mb-2 truncate">${esc(p)}</h3>
+            <p class="text-xs text-gray-500 mb-1">${bal[p] >= 0 ? '應收' : '應付'}</p>
+            <p class="text-2xl font-light ${bal[p] >= 0 ? 'pri' : 'text-gray-600'}">¥${fmt(Math.abs(bal[p]))}</p>
+          </div>`).join('')}
+      </div>
+
+      <div class="light rounded p-5 sm:p-8">
+        <h2 class="text-lg font-light text-gray-700 mb-5">結算方案</h2>
+        ${st.length === 0 ? `<div class="card rounded p-8 text-center text-gray-500 font-light">已結清，無需轉帳</div>` : `
+        <div class="space-y-3">
+          ${st.map(s => `
+            <div class="card rounded p-5 flex items-center justify-between flex-wrap gap-3">
+              <p class="text-gray-700 font-light">${esc(s.from)} <span class="text-gray-400 mx-2">→</span> ${esc(s.to)}</p>
+              <p class="text-2xl font-light pri">¥${fmt(s.amount)}</p>
+            </div>`).join('')}
+        </div>`}
+      </div>` : `
+      <div class="light rounded p-12 text-center text-gray-400 font-light">尚無支出記錄</div>`}
+    </div>
+    <p class="text-center py-4 text-xs text-gray-400 font-light">資料儲存於本機裝置</p>`;
+  }
+}
+
+let tracker;
+window.onload = () => { tracker = new Tracker(); };
+</script>
+</body>
+</html>
